@@ -1,115 +1,286 @@
 
-from pathlib import Path
-
 from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, transforms
+
 from sklearn.model_selection import train_test_split
 
-
-# Project and dataset paths
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = PROJECT_ROOT / "data"
-
-# Image settings
-IMAGE_SIZE = 224
-BATCH_SIZE = 32
-
-# Normalization values
-MEAN = [0.485, 0.456, 0.406]
-STD = [0.229, 0.224, 0.225]
+from src.Config import Config
 
 
-def get_dataloaders(
-    batch_size=BATCH_SIZE,
-    image_size=IMAGE_SIZE,
-    val_size=0.2,
-    random_seed=42
-):
+# ==========================================
+# GET DATASET CLASS
+# ==========================================
 
-    # Transformations applied to training images
-    train_transform = transforms.Compose([
-        transforms.Resize((image_size, image_size)),
-        transforms.RandomHorizontalFlip(p=0.5),
-        transforms.RandomRotation(10),
-        transforms.ToTensor(),
-        transforms.Normalize(MEAN, STD)
-    ])
+def get_dataset_class():
 
-    # Transformations applied to validation and test images
-    eval_transform = transforms.Compose([
-        transforms.Resize((image_size, image_size)),
-        transforms.ToTensor(),
-        transforms.Normalize(MEAN, STD)
-    ])
-
-    # Load training and validation portion
-    raw_dataset = datasets.OxfordIIITPet(
-        root=str(DATA_DIR),
-        split="trainval",
-        target_types="category",
-        download=False
+    dataset_class = getattr(
+        datasets,
+        Config.DATASET_CLASS
     )
 
-    # Get breed labels for stratified splitting
-    labels = raw_dataset._labels
+    return dataset_class
+
+
+# ==========================================
+# GET CLASS NAMES
+# ==========================================
+
+def get_class_names():
+
+    DatasetClass = get_dataset_class()
+
+    dataset = DatasetClass(
+        root=str(Config.DATA_DIR),
+        split=Config.TRAIN_SPLIT,
+        target_types=Config.TARGET_TYPES,
+        download=Config.DOWNLOAD_DATASET
+    )
+
+    if hasattr(dataset, "classes"):
+        return dataset.classes
+
+    if hasattr(dataset, "class_to_idx"):
+        return [
+            name for name, index in sorted(
+                dataset.class_to_idx.items(),
+                key=lambda item: item[1]
+            )
+        ]
+
+    raise ValueError(
+        "Unable to retrieve class names from dataset."
+    )
+
+
+# ==========================================
+# IMAGE TRANSFORMATIONS
+# ==========================================
+
+def get_train_transform():
+
+    transformations = [
+
+        transforms.Resize(
+            (Config.IMAGE_SIZE, Config.IMAGE_SIZE)
+        )
+    ]
+
+    if Config.RANDOM_HORIZONTAL_FLIP:
+
+        transformations.append(
+            transforms.RandomHorizontalFlip(
+                p=Config.HORIZONTAL_FLIP_PROBABILITY
+            )
+        )
+
+    if Config.RANDOM_ROTATION:
+
+        transformations.append(
+            transforms.RandomRotation(
+                Config.ROTATION_DEGREES
+            )
+        )
+
+    transformations.extend([
+
+        transforms.ToTensor(),
+
+        transforms.Normalize(
+            Config.IMAGE_MEAN,
+            Config.IMAGE_STD
+        )
+
+    ])
+
+    return transforms.Compose(transformations)
+
+
+def get_eval_transform():
+
+    return transforms.Compose([
+
+        transforms.Resize(
+            (Config.IMAGE_SIZE, Config.IMAGE_SIZE)
+        ),
+
+        transforms.ToTensor(),
+
+        transforms.Normalize(
+            Config.IMAGE_MEAN,
+            Config.IMAGE_STD
+        )
+
+    ])
+
+
+# ==========================================
+# GET DATASET LABELS
+# ==========================================
+
+def get_dataset_labels(dataset):
+
+    if hasattr(dataset, Config.LABEL_ATTRIBUTE):
+
+        return getattr(
+            dataset,
+            Config.LABEL_ATTRIBUTE
+        )
+
+    if hasattr(dataset, "targets"):
+
+        return dataset.targets
+
+    raise AttributeError(
+        "Dataset labels could not be found. "
+        "Update LABEL_ATTRIBUTE in Config.py."
+    )
+
+
+# ==========================================
+# LOAD DATASETS
+# ==========================================
+
+def get_dataloaders():
+
+    DatasetClass = get_dataset_class()
+
+    train_transform = get_train_transform()
+
+    eval_transform = get_eval_transform()
+
+    # Original dataset for stratified splitting
+    raw_dataset = DatasetClass(
+        root=str(Config.DATA_DIR),
+        split=Config.TRAIN_SPLIT,
+        target_types=Config.TARGET_TYPES,
+        download=Config.DOWNLOAD_DATASET
+    )
+
+    labels = get_dataset_labels(raw_dataset)
+
+    # Detect class names
+    class_names = get_class_names()
+
+    if Config.NUM_CLASSES_OVERRIDE is not None:
+
+        num_classes = Config.NUM_CLASSES_OVERRIDE
+
+    else:
+
+        num_classes = len(class_names)
+
+    if len(class_names) != num_classes:
+
+        raise ValueError(
+            "Class count does not match dataset class names."
+        )
 
     indices = list(range(len(raw_dataset)))
 
-    # Divide training data into training and validation sets
+    # Stratified train-validation split
     train_indices, val_indices = train_test_split(
+
         indices,
-        test_size=val_size,
-        random_state=random_seed,
+
+        test_size=Config.VALIDATION_SIZE,
+
+        random_state=Config.RANDOM_SEED,
+
         stratify=labels
+
     )
 
     # Training dataset
-    train_dataset = datasets.OxfordIIITPet(
-        root=str(DATA_DIR),
-        split="trainval",
-        target_types="category",
+    train_dataset = DatasetClass(
+
+        root=str(Config.DATA_DIR),
+
+        split=Config.TRAIN_SPLIT,
+
+        target_types=Config.TARGET_TYPES,
+
         transform=train_transform,
-        download=False
+
+        download=Config.DOWNLOAD_DATASET
+
     )
 
     # Validation dataset
-    val_dataset = datasets.OxfordIIITPet(
-        root=str(DATA_DIR),
-        split="trainval",
-        target_types="category",
+    val_dataset = DatasetClass(
+
+        root=str(Config.DATA_DIR),
+
+        split=Config.TRAIN_SPLIT,
+
+        target_types=Config.TARGET_TYPES,
+
         transform=eval_transform,
-        download=False
+
+        download=Config.DOWNLOAD_DATASET
+
     )
 
-    # Official test dataset remains separate
-    test_dataset = datasets.OxfordIIITPet(
-        root=str(DATA_DIR),
-        split="test",
-        target_types="category",
+    # Official test dataset
+    test_dataset = DatasetClass(
+
+        root=str(Config.DATA_DIR),
+
+        split=Config.TEST_SPLIT,
+
+        target_types=Config.TARGET_TYPES,
+
         transform=eval_transform,
-        download=False
+
+        download=Config.DOWNLOAD_DATASET
+
     )
 
-    # Create data loaders
+    # Data loaders
     train_loader = DataLoader(
+
         Subset(train_dataset, train_indices),
-        batch_size=batch_size,
-        shuffle=True,
-        num_workers=0
+
+        batch_size=Config.BATCH_SIZE,
+
+        shuffle=Config.SHUFFLE_TRAIN,
+
+        num_workers=Config.NUM_WORKERS,
+
+        pin_memory=(
+            Config.PIN_MEMORY
+            and Config.get_device().type == "cuda"
+        )
+
     )
 
     val_loader = DataLoader(
+
         Subset(val_dataset, val_indices),
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=0
+
+        batch_size=Config.BATCH_SIZE,
+
+        shuffle=Config.SHUFFLE_VALIDATION,
+
+        num_workers=Config.NUM_WORKERS
+
     )
 
     test_loader = DataLoader(
+
         test_dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=0
+
+        batch_size=Config.BATCH_SIZE,
+
+        shuffle=Config.SHUFFLE_TEST,
+
+        num_workers=Config.NUM_WORKERS
+
     )
 
-    return train_loader, val_loader, test_loader
+    return (
+        train_loader,
+        val_loader,
+        test_loader,
+        class_names,
+        num_classes
+    )

@@ -1,53 +1,104 @@
 
-import torch
 import torch.nn as nn
+
+from src.Config import Config
 
 
 class PetCNN(nn.Module):
 
-    def __init__(self, num_classes=37):
+    def __init__(self, num_classes=None):
+
         super(PetCNN, self).__init__()
 
-        # Feature extraction layers
+        if num_classes is None:
+            num_classes = Config.NUM_CLASSES_OVERRIDE
+
+        if num_classes is None:
+            raise ValueError(
+                "Pass the detected number of classes to PetCNN."
+            )
+
+        channels = Config.CONV_CHANNELS
+
+        # Feature extraction blocks
         self.features = nn.Sequential(
 
-            # First convolution block
-            nn.Conv2d(3, 32, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2),
+            # Block 1: 3 -> 32
+            nn.Conv2d(
+                Config.IMAGE_CHANNELS,
+                channels[0],
+                kernel_size=Config.KERNEL_SIZE,
+                padding=Config.PADDING
+            ),
+            nn.BatchNorm2d(channels[0]),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(Config.POOL_SIZE),
 
-            # Second convolution block
-            nn.Conv2d(32, 64, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2),
+            # Block 2: 32 -> 64
+            nn.Conv2d(
+                channels[0],
+                channels[1],
+                kernel_size=Config.KERNEL_SIZE,
+                padding=Config.PADDING
+            ),
+            nn.BatchNorm2d(channels[1]),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(Config.POOL_SIZE),
 
-            # Third convolution block
-            nn.Conv2d(64, 128, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2)
+            # Block 3: 64 -> 128
+            nn.Conv2d(
+                channels[1],
+                channels[2],
+                kernel_size=Config.KERNEL_SIZE,
+                padding=Config.PADDING
+            ),
+            nn.BatchNorm2d(channels[2]),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(Config.POOL_SIZE),
+
+            # Block 4: 128 -> 256
+            nn.Conv2d(
+                channels[2],
+                channels[3],
+                kernel_size=Config.KERNEL_SIZE,
+                padding=Config.PADDING
+            ),
+            nn.BatchNorm2d(channels[3]),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(Config.POOL_SIZE)
+
         )
 
-        # Reduce feature maps to a fixed size
+        # Reduce feature maps to 1x1
         self.pool = nn.AdaptiveAvgPool2d((1, 1))
 
         # Classification layers
         self.classifier = nn.Sequential(
+
             nn.Flatten(),
-            nn.Linear(128, 64),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(64, num_classes)
+
+            nn.Linear(
+                channels[-1],
+                Config.FC_HIDDEN_SIZE
+            ),
+
+            nn.ReLU(inplace=True),
+
+            nn.Dropout(Config.DROPOUT_RATE),
+
+            nn.Linear(
+                Config.FC_HIDDEN_SIZE,
+                num_classes
+            )
+
         )
 
     def forward(self, x):
 
-        # Extract features
         x = self.features(x)
 
-        # Reduce feature dimensions
         x = self.pool(x)
 
-        # Predict class scores
         x = self.classifier(x)
 
         return x

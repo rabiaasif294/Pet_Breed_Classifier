@@ -1,139 +1,227 @@
 
-from pathlib import Path
-
 import streamlit as st
+
 import torch
+
 from PIL import Image
-from torchvision import datasets, transforms
 
-from model import PetCNN
+from src.Config import Config
 
+from src.model import PetCNN
 
-# Project paths
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = PROJECT_ROOT / "data"
-OUTPUT_DIR = PROJECT_ROOT / "outputs"
-
-IMAGE_SIZE = 224
-NUM_CLASSES = 37
-
-MEAN = [0.485, 0.456, 0.406]
-STD = [0.229, 0.224, 0.225]
+from src.dataset import (
+    get_class_names,
+    get_eval_transform
+)
 
 
-# Load the model and class names only once
+# ==========================================
+# STREAMLIT PAGE CONFIGURATION
+# ==========================================
+
+st.set_page_config(
+
+    page_title=Config.APP_TITLE,
+
+    page_icon=Config.APP_ICON,
+
+    layout=Config.APP_LAYOUT
+
+)
+
+
+# ==========================================
+# LOAD MODEL
+# ==========================================
+
 @st.cache_resource
 def load_model():
 
-    device = torch.device("cpu")
+    # Select device
+    device = Config.get_device()
 
-    model = PetCNN(num_classes=NUM_CLASSES).to(device)
+    # Check checkpoint
+    if not Config.MODEL_PATH.exists():
 
-    checkpoint_path = OUTPUT_DIR / "best_model.pth"
-
-    if not checkpoint_path.exists():
         raise FileNotFoundError(
-            "Model checkpoint not found in outputs/best_model.pth"
+            "Model checkpoint not found. "
+            "Please train the model first."
         )
 
+    # Load checkpoint
     checkpoint = torch.load(
-        checkpoint_path,
+
+        Config.MODEL_PATH,
+
         map_location=device,
+
         weights_only=True
+
     )
 
-    model.load_state_dict(checkpoint["model_state_dict"])
+# Get class names from checkpoint or current dataset
+if "class_names" in checkpoint:
+    class_names = checkpoint["class_names"]
+else:
+    class_names = get_class_names()
+
+num_classes = checkpoint.get(
+    "num_classes",
+    len(class_names)
+)
+
+if len(class_names) != num_classes:
+    raise ValueError("Class names and model output size do not match.")
+
+    # Check current dataset class order
+    current_class_names = get_class_names()
+
+    if current_class_names != class_names:
+
+        raise ValueError(
+            "Dataset classes do not match the trained model. "
+            "Please use the original dataset or retrain."
+        )
+
+    # Initialize model
+    model = PetCNN(
+        num_classes=num_classes
+    ).to(device)
+
+    model.load_state_dict(
+        checkpoint["model_state_dict"]
+    )
+
     model.eval()
 
-    # Get the actual class order from the Oxford-IIIT Pet dataset
-    dataset = datasets.OxfordIIITPet(
-        root=str(DATA_DIR),
-        split="trainval",
-        target_types="category",
-        download=False
-    )
-
-    class_names = dataset.classes
-
-    return model, class_names
+    return model, class_names, device
 
 
-# Prepare an uploaded image
+# ==========================================
+# IMAGE PREPROCESSING
+# ==========================================
+
 def preprocess_image(image):
 
-    transform = transforms.Compose([
-        transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
-        transforms.ToTensor(),
-        transforms.Normalize(MEAN, STD)
-    ])
+    transform = get_eval_transform()
 
-    image = image.convert("RGB")
+    image = image.convert(
+        Config.IMAGE_FORMAT
+    )
 
-    image_tensor = transform(image).unsqueeze(0)
+    image_tensor = transform(image)
+
+    image_tensor = image_tensor.unsqueeze(0)
 
     return image_tensor
 
 
-# Streamlit page configuration
-st.set_page_config(
-    page_title="Pet Breed Classifier",
-    page_icon="🐾",
-    layout="centered"
+# ==========================================
+# PREDICTION FUNCTION
+# ==========================================
+
+def predict_image(model, image_tensor, device):
+
+    image_tensor = image_tensor.to(device)
+
+    with torch.no_grad():
+
+        outputs = model(image_tensor)
+
+        probabilities = torch.softmax(
+            outputs,
+            dim=1
+        )
+
+        top_probabilities, top_indices = torch.topk(
+
+            probabilities,
+
+            k=min(
+                Config.TOP_K_PREDICTIONS,
+                probabilities.shape[1]
+            ),
+
+            dim=1
+
+        )
+
+    return top_probabilities, top_indices
+
+
+# ==========================================
+# APPLICATION INTERFACE
+# ==========================================
+
+st.title(
+    f"{Config.APP_ICON} {Config.APP_TITLE}"
+)
+
+st.write(Config.APP_DESCRIPTION)
+
+st.info(
+    f"This model recognizes {Config.NUM_CLASSES_OVERRIDE or 'automatically detected'} "
+    "classes from the configured dataset."
 )
 
 
-# Application heading
-st.title("🐾 Pet Breed Classifier")
+# ==========================================
+# IMAGE UPLOADER
+# ==========================================
 
-st.write(
-    "Upload a picture of a cat or dog and let the CNN "
-    "predict its breed."
-)
-
-st.info("This model recognizes 37 cat and dog breeds.")
-
-
-# Image uploader
 uploaded_file = st.file_uploader(
+
     "Choose a pet image",
-    type=["jpg", "jpeg", "png"]
+
+    type=Config.SUPPORTED_IMAGE_FORMATS
+
 )
 
 
 if uploaded_file is not None:
 
-    image = Image.open(uploaded_file).convert("RGB")
+    try:
 
-    st.subheader("Uploaded Image")
-    st.image(image, caption="Your uploaded pet image")
+        image = Image.open(
+            uploaded_file
+        ).convert(Config.IMAGE_FORMAT)
 
-    if st.button("Predict Breed"):
+        st.subheader("Uploaded Image")
 
-        try:
+        st.image(
+            image,
+            caption="Your uploaded pet image"
+        )
+
+        if st.button("Predict Breed"):
 
             with st.spinner("Analyzing image..."):
 
-                model, class_names = load_model()
+                model, class_names, device = load_model()
 
                 image_tensor = preprocess_image(image)
 
-                with torch.no_grad():
+                top_probabilities, top_indices = predict_image(
 
-                    outputs = model(image_tensor)
+                    model,
 
-                    probabilities = torch.softmax(
-                        outputs, dim=1
-                    )
+                    image_tensor,
 
-                    top_probabilities, top_indices = torch.topk(
-                        probabilities, k=3, dim=1
-                    )
+                    device
+
+                )
 
             st.success("Prediction completed!")
 
+            st.caption(
+                f"Processing device: {device}"
+            )
+
             st.subheader("Prediction Results")
 
+            # Best prediction
             best_index = top_indices[0][0].item()
+
             best_confidence = (
                 top_probabilities[0][0].item() * 100
             )
@@ -147,25 +235,40 @@ if uploaded_file is not None:
                 f"{best_confidence:.2f}%"
             )
 
-            st.subheader("Top 3 Predictions")
+            # Top predictions
+            st.subheader(
+                f"Top {len(top_indices[0])} Predictions"
+            )
 
             for probability, index in zip(
-                top_probabilities[0], top_indices[0]
+
+                top_probabilities[0],
+
+                top_indices[0]
+
             ):
 
                 breed = class_names[index.item()]
+
                 confidence = probability.item() * 100
 
                 st.write(
                     f"**{breed}** — {confidence:.2f}%"
                 )
 
-                st.progress(float(probability.item()))
+                st.progress(
+                    float(probability.item())
+                )
 
-        except Exception as error:
+    except Exception as error:
 
-            st.error(f"Prediction failed: {error}")
+        st.error(
+            f"Prediction failed: {error}"
+        )
+
 
 else:
 
-    st.caption("Upload an image to begin.")
+    st.caption(
+        "Upload an image to begin."
+    )

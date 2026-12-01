@@ -1,0 +1,9 @@
+{
+    "experiment_name": "PetCNN_20261123_163431",
+    "created_at": "2026-11-23T16:34:31.171845",
+    "model_name": "PetCNN",
+    "device": "cpu",
+    "training_images": 2944,
+    "validation_images": 736,
+    "test_images": 3669
+}

@@ -1,6 +1,8 @@
 
-from pathlib import Path
+import argparse
 import csv
+import json
+from pathlib import Path
 
 import torch
 import matplotlib.pyplot as plt
@@ -11,34 +13,44 @@ from sklearn.metrics import (
     confusion_matrix
 )
 
+from src.Config import Config
 from src.dataset import get_dataloaders
 from src.model import PetCNN
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_DIR = PROJECT_ROOT / "outputs"
-RESULTS_DIR = PROJECT_ROOT / "results"
+def evaluate_model(experiment_dir):
 
-BATCH_SIZE = 32
-NUM_CLASSES = 37
+    experiment_dir = Path(experiment_dir)
 
+    checkpoint_path = experiment_dir / "best_model.pth"
 
-def evaluate_model():
+    if not checkpoint_path.exists():
+        raise FileNotFoundError(
+            f"Best checkpoint not found: {checkpoint_path}"
+        )
 
-    device = torch.device("cpu")
+    # Create a separate evaluation folder
+    results_dir = experiment_dir / "evaluation"
+    results_dir.mkdir(parents=True, exist_ok=True)
 
-    # Load the test dataset
-    train_loader, val_loader, test_loader = get_dataloaders(
-        batch_size=BATCH_SIZE
-    )
+    device = Config.get_device()
+
+    print("Using device:", device)
+    print("Experiment:", experiment_dir.name)
+
+    # Load dataset
+    (
+        train_loader,
+        val_loader,
+        test_loader,
+        class_names,
+        num_classes
+    ) = get_dataloaders()
 
     print("Test images:", len(test_loader.dataset))
 
-    # Create the model
-    model = PetCNN(num_classes=NUM_CLASSES).to(device)
-
-    # Load the best trained checkpoint
-    checkpoint_path = OUTPUT_DIR / "best_model.pth"
+    # Load model
+    model = PetCNN(num_classes=num_classes).to(device)
 
     checkpoint = torch.load(
         checkpoint_path,
@@ -47,6 +59,14 @@ def evaluate_model():
     )
 
     model.load_state_dict(checkpoint["model_state_dict"])
+
+    saved_class_names = checkpoint.get("class_names")
+
+    if saved_class_names != class_names:
+        raise ValueError(
+            "Dataset class ordering does not match the checkpoint."
+        )
+
     model.eval()
 
     print("Best checkpoint loaded.")
@@ -55,7 +75,7 @@ def evaluate_model():
     all_predictions = []
     all_labels = []
 
-    # Evaluate using test images
+    # Evaluate on test dataset
     with torch.no_grad():
 
         for images, labels in test_loader:
@@ -69,29 +89,22 @@ def evaluate_model():
             all_predictions.extend(predictions.cpu().tolist())
             all_labels.extend(labels.tolist())
 
-    # Calculate test accuracy
+    # Calculate accuracy
     accuracy = accuracy_score(all_labels, all_predictions)
 
-    print("\nTest Accuracy:", round(accuracy * 100, 2), "%")
+    print(f"\nTest Accuracy: {accuracy * 100:.2f}%")
 
-    # Generate classification report
-    class_names = [
-        f"Class_{i}" for i in range(NUM_CLASSES)
-    ]
-
+    # Classification report
     report = classification_report(
         all_labels,
         all_predictions,
-        labels=list(range(NUM_CLASSES)),
+        labels=list(range(num_classes)),
         target_names=class_names,
-        zero_division=0,
+        zero_division=Config.ZERO_DIVISION,
         output_dict=True
     )
 
-    # Save classification report
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-
-    report_path = RESULTS_DIR / "classification_report.csv"
+    report_path = results_dir / "classification_report.csv"
 
     with open(report_path, "w", newline="") as file:
 
@@ -117,53 +130,91 @@ def evaluate_model():
                     values["support"]
                 ])
 
-    # Save confusion matrix
+    # Confusion matrix
     cm = confusion_matrix(
         all_labels,
         all_predictions,
-        labels=list(range(NUM_CLASSES))
+        labels=list(range(num_classes))
     )
 
-    cm_path = RESULTS_DIR / "confusion_matrix.csv"
+    # Save confusion matrix CSV
+    cm_path = results_dir / "confusion_matrix.csv"
 
     with open(cm_path, "w", newline="") as file:
 
         writer = csv.writer(file)
-        writer.writerows(cm)
 
-    # Plot confusion matrix
-    plt.figure(figsize=(16, 14))
+        writer.writerow(["Actual / Predicted"] + class_names)
+
+        for class_name, row in zip(class_names, cm):
+
+            writer.writerow([class_name] + row.tolist())
+
+    # Save confusion matrix image
+    plt.figure(figsize=Config.CONFUSION_MATRIX_FIGSIZE)
 
     plt.imshow(cm, interpolation="nearest")
+
     plt.title("Confusion Matrix")
     plt.xlabel("Predicted Class")
     plt.ylabel("Actual Class")
     plt.colorbar()
 
-    plt.xticks(range(NUM_CLASSES), range(NUM_CLASSES), rotation=90)
-    plt.yticks(range(NUM_CLASSES), range(NUM_CLASSES))
+    plt.xticks(range(num_classes), class_names, rotation=90)
+    plt.yticks(range(num_classes), class_names)
 
     plt.tight_layout()
 
-    plt.savefig(
-        RESULTS_DIR / "confusion_matrix.png",
-        dpi=200
-    )
+    cm_image_path = results_dir / "confusion_matrix.png"
 
+    plt.savefig(cm_image_path, dpi=Config.PLOT_DPI)
     plt.close()
 
-    # Save overall accuracy
-    with open(RESULTS_DIR / "test_accuracy.txt", "w") as file:
+    # Save accuracy
+    accuracy_path = results_dir / "test_accuracy.txt"
+
+    with open(accuracy_path, "w") as file:
 
         file.write(f"Test Accuracy: {accuracy * 100:.2f}%\n")
         file.write(f"Test Images: {len(all_labels)}\n")
+        file.write(f"Checkpoint Epoch: {checkpoint['epoch']}\n")
+
+    # Save machine-readable metrics
+    metrics = {
+        "experiment_name": experiment_dir.name,
+        "test_accuracy": accuracy,
+        "test_accuracy_percent": accuracy * 100,
+        "test_images": len(all_labels),
+        "checkpoint_epoch": checkpoint["epoch"],
+        "num_classes": num_classes
+    }
+
+    metrics_path = results_dir / "test_metrics.json"
+
+    with open(metrics_path, "w") as file:
+        json.dump(metrics, file, indent=4)
 
     print("\nEvaluation completed!")
+
+    print("Evaluation folder:", results_dir)
     print("Classification report:", report_path)
-    print("Confusion matrix:", cm_path)
-    print("Confusion matrix plot:", RESULTS_DIR / "confusion_matrix.png")
-    print("Accuracy file:", RESULTS_DIR / "test_accuracy.txt")
+    print("Confusion matrix CSV:", cm_path)
+    print("Confusion matrix image:", cm_image_path)
+    print("Accuracy:", accuracy_path)
+    print("Metrics JSON:", metrics_path)
 
 
 if __name__ == "__main__":
-    evaluate_model()
+
+    parser = argparse.ArgumentParser(
+        description="Evaluate a saved experiment."
+    )
+
+    parser.add_argument(
+        "experiment_dir",
+        help="Path to the experiment folder"
+    )
+
+    args = parser.parse_args()
+
+    evaluate_model(args.experiment_dir)

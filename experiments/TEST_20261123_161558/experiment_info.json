@@ -1,0 +1,9 @@
+{
+    "experiment_name": "TEST_20261123_161558",
+    "created_at": "2026-11-23T16:15:58.970845",
+    "model_name": "TEST",
+    "device": "cpu",
+    "training_images": 10,
+    "validation_images": 4,
+    "test_images": 4
+}
