@@ -1,0 +1,14 @@
+{
+    "model": "ResNet18",
+    "checkpoint_phase": "fine_tuning",
+    "test_images": 3669,
+    "num_classes": 37,
+    "accuracy": 0.8710820387026438,
+    "accuracy_percent": 87.10820387026438,
+    "macro_precision": 0.8735360427812612,
+    "macro_recall": 0.8703904740942026,
+    "macro_f1": 0.8692424891283406,
+    "weighted_precision": 0.8740786927274836,
+    "weighted_recall": 0.8710820387026438,
+    "weighted_f1": 0.8698701012295166
+}
