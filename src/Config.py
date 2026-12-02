@@ -16,6 +16,7 @@ class Config:
     RESULTS_DIR = PROJECT_ROOT / "results"
 
     MODEL_PATH = OUTPUT_DIR / "best_model.pth"
+    RESNET_MODEL_PATH = OUTPUT_DIR / "resnet18_best.pth"
 
     TRAINING_HISTORY_PATH = RESULTS_DIR / "training_history.csv"
     LOSS_GRAPH_PATH = RESULTS_DIR / "loss_curve.png"

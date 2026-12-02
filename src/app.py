@@ -1,13 +1,12 @@
 
 import streamlit as st
-
 import torch
 
 from PIL import Image
 
 from src.Config import Config
-
 from src.model import PetCNN
+from src.resnet_model import PetResNet
 
 from src.dataset import (
     get_class_names,
@@ -20,81 +19,78 @@ from src.dataset import (
 # ==========================================
 
 st.set_page_config(
-
     page_title=Config.APP_TITLE,
-
     page_icon=Config.APP_ICON,
-
     layout=Config.APP_LAYOUT
-
 )
 
 
 # ==========================================
-# LOAD MODEL
+# MODEL LOADING
 # ==========================================
 
 @st.cache_resource
-def load_model():
+def load_model(model_name):
 
-    # Select device
     device = Config.get_device()
 
-    # Check checkpoint
-    if not Config.MODEL_PATH.exists():
+    if model_name == "Conventional CNN":
+
+        model_path = Config.MODEL_PATH
+        model = PetCNN
+
+    else:
+
+        model_path = Config.RESNET_MODEL_PATH
+        model = PetResNet
+
+    if not model_path.exists():
 
         raise FileNotFoundError(
-            "Model checkpoint not found. "
-            "Please train the model first."
+            f"Checkpoint not found: {model_path}"
         )
 
-    # Load checkpoint
     checkpoint = torch.load(
-
-        Config.MODEL_PATH,
-
+        model_path,
         map_location=device,
-
         weights_only=True
-
     )
 
-# Get class names from checkpoint or current dataset
-if "class_names" in checkpoint:
     class_names = checkpoint["class_names"]
-else:
-    class_names = get_class_names()
+    num_classes = checkpoint["num_classes"]
 
-num_classes = checkpoint.get(
-    "num_classes",
-    len(class_names)
-)
+    if len(class_names) != num_classes:
+        raise ValueError(
+            "Class names and model output size do not match."
+        )
 
-if len(class_names) != num_classes:
-    raise ValueError("Class names and model output size do not match.")
-
-    # Check current dataset class order
     current_class_names = get_class_names()
 
     if current_class_names != class_names:
-
         raise ValueError(
-            "Dataset classes do not match the trained model. "
-            "Please use the original dataset or retrain."
+            "Dataset classes do not match the trained model."
         )
 
-    # Initialize model
-    model = PetCNN(
-        num_classes=num_classes
-    ).to(device)
+    if model_name == "Conventional CNN":
 
-    model.load_state_dict(
+        loaded_model = model(
+            num_classes=num_classes
+        ).to(device)
+
+    else:
+
+        loaded_model = model(
+            num_classes=num_classes,
+            pretrained=False
+        ).to(device)
+
+    loaded_model.load_state_dict(
         checkpoint["model_state_dict"]
     )
 
-    model.eval()
+    loaded_model.eval()
 
-    return model, class_names, device
+    return loaded_model, class_names, device
 
 
 # ==========================================
@@ -105,15 +101,11 @@ def preprocess_image(image):
 
     transform = get_eval_transform()
 
-    image = image.convert(
-        Config.IMAGE_FORMAT
-    )
+    image = image.convert(Config.IMAGE_FORMAT)
 
     image_tensor = transform(image)
 
-    image_tensor = image_tensor.unsqueeze(0)
-
-    return image_tensor
+    return image_tensor.unsqueeze(0)
 
 
 # ==========================================
@@ -134,16 +126,12 @@ def predict_image(model, image_tensor, device):
         )
 
         top_probabilities, top_indices = torch.topk(
-
             probabilities,
-
             k=min(
                 Config.TOP_K_PREDICTIONS,
                 probabilities.shape[1]
             ),
-
             dim=1
-
         )
 
     return top_probabilities, top_indices
@@ -160,8 +148,25 @@ st.title(
 st.write(Config.APP_DESCRIPTION)
 
 st.info(
-    f"This model recognizes {Config.NUM_CLASSES_OVERRIDE or 'automatically detected'} "
-    "classes from the configured dataset."
+    "Select a trained model and upload a cat or dog image "
+    "to predict its breed. No training is required."
+)
+
+
+# ==========================================
+# MODEL SELECTION
+# ==========================================
+
+selected_model = st.selectbox(
+    "Select Model",
+    [
+        "Conventional CNN",
+        "ResNet18"
+    ]
+)
+
+st.caption(
+    f"Selected model: {selected_model}"
 )
 
 
@@ -170,11 +175,8 @@ st.info(
 # ==========================================
 
 uploaded_file = st.file_uploader(
-
     "Choose a pet image",
-
     type=Config.SUPPORTED_IMAGE_FORMATS
-
 )
 
 
@@ -197,29 +199,26 @@ if uploaded_file is not None:
 
             with st.spinner("Analyzing image..."):
 
-                model, class_names, device = load_model()
+                model, class_names, device = load_model(
+                    selected_model
+                )
 
                 image_tensor = preprocess_image(image)
 
                 top_probabilities, top_indices = predict_image(
-
                     model,
-
                     image_tensor,
-
                     device
-
                 )
 
             st.success("Prediction completed!")
 
             st.caption(
-                f"Processing device: {device}"
+                f"Model: {selected_model} | Device: {device}"
             )
 
             st.subheader("Prediction Results")
 
-            # Best prediction
             best_index = top_indices[0][0].item()
 
             best_confidence = (
@@ -235,17 +234,11 @@ if uploaded_file is not None:
                 f"{best_confidence:.2f}%"
             )
 
-            # Top predictions
-            st.subheader(
-                f"Top {len(top_indices[0])} Predictions"
-            )
+            st.subheader("Top Predictions")
 
             for probability, index in zip(
-
                 top_probabilities[0],
-
                 top_indices[0]
-
             ):
 
                 breed = class_names[index.item()]
